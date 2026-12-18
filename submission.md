@@ -1,9 +1,9 @@
 # PHIẾU NỘP BÀI – HACKATHON 01
 
 - **Mã đề:** 07
-- **Họ và tên:** (Điền họ và tên)
-- **Lớp:** (Điền lớp)
-- **Link repository GitHub:** (Điền link repository)
+- **Họ và tên:** Nguyễn Thạc Hưng
+- **Lớp:** HN-KS24-CNTT1
+- **Link repository GitHub:** https://github.com/Zn101/HN-KS26-CNTT1_AIDD_Hackathon01
 - **Hệ điều hành:** Windows
 - **Phiên bản Java, Node.js:** Java 17.0.20.1 (Temurin), Node.js v24.19.0
 
