@@ -149,13 +149,11 @@ report 2026-12-01..2026-12-31 -> 200 {"from":"2026-12-01","to":"2026-12-31","doc
 
 ## 5. Phản biện mã agent – mục 4.4 (`sample-agent.diff`)
 
-*(Bỏ qua theo yêu cầu phiên thi)*
-
 | STT | Đoạn mã lỗi | Hậu quả khi chạy thật (ví dụ bằng dữ liệu mẫu) | Cách sửa đúng |
 |---|---|---|---|
-| 1 | | | |
-| 2 | | | |
-| 3 | | | |
+| 1 | `if (appointment.getRescheduleCount() > MAX_RESCHEDULE_COUNT)` (`AppointmentService.java` dòng 354 trong diff, `MAX_RESCHEDULE_COUNT = 2`) | Cho phép đổi lịch lần thứ 3 thay vì chặn `409`. VD với dữ liệu mẫu: lịch `#8` (`Nguyen Thu Ha`) đã có `reschedule_count = 2`, điều kiện `2 > 2` trả về `false` nên vẫn đổi tiếp được lần 3. | Sửa thành `if (appointment.getRescheduleCount() >= MAX_RESCHEDULE_COUNT)` để trả `409` khi đã đổi đủ 2 lần. |
+| 2 | `appointmentRepository.findByDoctorIdAndAppointmentDateAndStartTime(doctorId, newDate, newStartTime).stream().anyMatch(...)` (`AppointmentService.java` dòng 358–360 trong diff) | Tính cả lịch `CANCELLED` là đang giữ khung giờ. VD với dữ liệu mẫu: đổi lịch `#6` (bác sĩ 5) sang `2026-12-27 14:00` (trùng giờ lịch `#7` cùng bác sĩ 5 đã `CANCELLED`) bị từ chối `409` dù lẽ ra phải đổi được. | Dùng `hasConflict(doctorId, appointment.getId(), newDate, newStartTime)` để chỉ kiểm tra các trạng thái giữ khung giờ (`SLOT_HOLDING_STATUSES`: `BOOKED`, `CHECKED_IN`, `COMPLETED`). |
+| 3 | `int fee = appointment.getConsultationFee() * percent / 100 / 1000 * 1000;` (`AppointmentService.java` dòng 367 trong diff) | Phép chia nguyên luôn cắt bỏ phần lẻ thay vì làm tròn lên khi phần lẻ `>= 500` đồng. VD với dữ liệu mẫu: đổi lịch `#4` (phí khám `230.000`, hẹn `2026-12-24`, báo trước 1 ngày, mức 15% = `34.500`) bị tính thành `34.000` thay vì `35.000`. | Cộng nửa đơn vị làm tròn trước khi chia: `int fee = (int) (((long) appointment.getConsultationFee() * percent + 50_000L) / 100_000L * 1000L);` |
 
 ---
 
