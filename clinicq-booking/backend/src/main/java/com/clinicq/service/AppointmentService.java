@@ -2,21 +2,27 @@ package com.clinicq.service;
 
 import com.clinicq.dto.CheckInRequest;
 import com.clinicq.dto.CreateAppointmentRequest;
+import com.clinicq.dto.RescheduleRequest;
 import com.clinicq.exception.ApiException;
 import com.clinicq.model.Appointment;
 import com.clinicq.model.AppointmentStatus;
 import com.clinicq.model.Doctor;
+import com.clinicq.model.RescheduleHistory;
 import com.clinicq.model.Specialty;
 import com.clinicq.repository.AppointmentRepository;
 import com.clinicq.repository.DoctorRepository;
+import com.clinicq.repository.RescheduleHistoryRepository;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.format.DateTimeParseException;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class AppointmentService {
@@ -30,14 +36,17 @@ public class AppointmentService {
 
   private final AppointmentRepository appointmentRepository;
   private final DoctorRepository doctorRepository;
+  private final RescheduleHistoryRepository rescheduleHistoryRepository;
   private final String configuredToday;
 
   public AppointmentService(
       AppointmentRepository appointmentRepository,
       DoctorRepository doctorRepository,
+      RescheduleHistoryRepository rescheduleHistoryRepository,
       @Value("${clinicq.today:2026-12-23}") String configuredToday) {
     this.appointmentRepository = appointmentRepository;
     this.doctorRepository = doctorRepository;
+    this.rescheduleHistoryRepository = rescheduleHistoryRepository;
     this.configuredToday = configuredToday;
   }
 
@@ -147,6 +156,78 @@ public class AppointmentService {
     appointment.setStatus(AppointmentStatus.CHECKED_IN);
     appointment.setArrivalTime(arrivalTime);
     return appointmentRepository.save(appointment);
+  }
+
+  public static int roundPercentToThousand(int baseAmount, int percent) {
+    if (percent <= 0 || baseAmount <= 0) {
+      return 0;
+    }
+    long scaled = (long) baseAmount * percent;
+    return (int) (((scaled + 50_000L) / 100_000L) * 1000L);
+  }
+
+  @Transactional
+  public Map<String, Object> reschedule(Long id, RescheduleRequest request) {
+    if (request == null) {
+      throw new ApiException(HttpStatus.BAD_REQUEST, "newDate and newStartTime are required");
+    }
+    LocalDate newDate = parseStrictDate(request.getNewDate(), "newDate");
+    LocalTime newStartTime = parseSlotTime(request.getNewStartTime(), "newStartTime");
+    LocalDate today = getToday();
+    if (!newDate.isAfter(today) || newDate.isAfter(today.plusDays(14))) {
+      throw new ApiException(HttpStatus.BAD_REQUEST, "newDate must be after today and within 14 days");
+    }
+
+    Appointment appointment = appointmentRepository.findById(id)
+        .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "Appointment not found"));
+
+    if (appointment.getStatus() != AppointmentStatus.BOOKED) {
+      throw new ApiException(HttpStatus.CONFLICT, "Only BOOKED appointments can be rescheduled");
+    }
+    if (appointment.getAppointmentDate().isBefore(today)) {
+      throw new ApiException(HttpStatus.CONFLICT, "Cannot reschedule a past appointment");
+    }
+    if (newDate.equals(appointment.getAppointmentDate()) && newStartTime.equals(appointment.getStartTime())) {
+      throw new ApiException(HttpStatus.BAD_REQUEST, "New date and time must be different from current appointment");
+    }
+    if (appointment.getRescheduleCount() >= 2) {
+      throw new ApiException(HttpStatus.CONFLICT, "Maximum reschedule limit (2) reached");
+    }
+    if (hasConflict(appointment.getDoctor().getId(), newDate, newStartTime)) {
+      throw new ApiException(HttpStatus.CONFLICT, "Doctor already has an appointment in this slot");
+    }
+
+    LocalDate oldDate = appointment.getAppointmentDate();
+    LocalTime oldTime = appointment.getStartTime();
+    long daysNotice = ChronoUnit.DAYS.between(today, oldDate);
+    int feePercent = daysNotice >= 3 ? 0 : (daysNotice >= 1 ? 15 : 30);
+    int fee = roundPercentToThousand(appointment.getConsultationFee(), feePercent);
+
+    appointment.setAppointmentDate(newDate);
+    appointment.setStartTime(newStartTime);
+    appointment.setRescheduleCount(appointment.getRescheduleCount() + 1);
+    appointment.setRescheduleFee(appointment.getRescheduleFee() + fee);
+    Appointment saved = appointmentRepository.save(appointment);
+
+    RescheduleHistory entry = new RescheduleHistory();
+    entry.setAppointment(saved);
+    entry.setOldDate(oldDate);
+    entry.setOldTime(oldTime);
+    entry.setNewDate(newDate);
+    entry.setNewTime(newStartTime);
+    entry.setFee(fee);
+    entry.setRescheduledDate(today);
+    rescheduleHistoryRepository.save(entry);
+
+    List<RescheduleHistory> history = rescheduleHistoryRepository.findByAppointmentIdOrderByIdAsc(id);
+    return Map.of("appointment", saved, "fee", fee, "history", history);
+  }
+
+  public List<RescheduleHistory> getRescheduleHistory(Long id) {
+    if (!appointmentRepository.existsById(id)) {
+      throw new ApiException(HttpStatus.NOT_FOUND, "Appointment not found");
+    }
+    return rescheduleHistoryRepository.findByAppointmentIdOrderByIdAsc(id);
   }
 
   private boolean hasConflict(Long doctorId, LocalDate date, LocalTime startTime) {

@@ -42,3 +42,17 @@ export async function checkInAppointment(id, arrivalTime) {
     })
   );
 }
+
+export async function rescheduleAppointment(id, newDate, newStartTime) {
+  return parseResponse(
+    await fetch(`/api/appointments/${id}/reschedule`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ newDate, newStartTime }),
+    })
+  );
+}
+
+export async function fetchRescheduleHistory(id) {
+  return parseResponse(await fetch(`/api/appointments/${id}/reschedules`));
+}

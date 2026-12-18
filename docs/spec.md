@@ -38,3 +38,42 @@ Validation & Edge Cases (in order):
 ### 3. Frontend (4.1)
 - Add a specialty `<select>` dropdown in the filter bar alongside status and patient search.
 - Add a `Check-in` action button on `BOOKED` appointments allowing the receptionist to enter `arrivalTime` (`HH:mm`) and submit, displaying success/error banners.
+
+---
+
+## Feature 4.2: Reschedule with Fee & History
+
+### 1. Reschedule (`POST /api/appointments/{id}/reschedule`)
+Request body: `{ "newDate": "YYYY-MM-DD", "newStartTime": "HH:mm" }`
+Doctor and `consultationFee` remain unchanged.
+
+Validation & Edge Cases:
+1. Input format & slot validation (`400 Bad Request`):
+   - `newDate` must be a valid `YYYY-MM-DD` date, strictly after `TODAY` and at most 14 days after `TODAY` (`TODAY + 1` to `TODAY + 14` inclusive).
+   - `newStartTime` must be a valid 30-min clinic slot (`08:00`–`11:30`, `13:30`–`16:30`, `:00` or `:30`).
+   - `(newDate, newStartTime)` must not be identical to current `(appointmentDate, startTime)`.
+2. Resource lookup (`404 Not Found`):
+   - Appointment `{id}` must exist.
+3. State & business rules (`409 Conflict`):
+   - `status` must be `BOOKED` (`CHECKED_IN`, `COMPLETED`, `CANCELLED` -> `409`).
+   - Current `appointmentDate` must not be before `TODAY` (`appointmentDate < TODAY` -> `409`; `appointmentDate == TODAY` is allowed).
+   - `rescheduleCount` must be `< 2` (max 2 reschedules; 3rd attempt -> `409`).
+   - Doctor must not have another slot-holding appointment (`BOOKED`, `CHECKED_IN`, `COMPLETED`) at `(newDate, newStartTime)`. `CANCELLED` appointments do not block the slot.
+
+### 2. Reschedule Fee Calculation
+- `daysNotice = oldDate - TODAY` (in days).
+- `daysNotice >= 3`: `0%` (0 VND).
+- `daysNotice == 1` or `2`: `15%` of `consultationFee`.
+- `daysNotice == 0`: `30%` of `consultationFee`.
+- Rounded to nearest 1,000 VND (`>= 500` rounds up, `< 500` rounds down).
+
+### 3. Persistence & Response
+- Update `appointmentDate`, `startTime`, increment `rescheduleCount`, add `fee` to `rescheduleFee`.
+- Insert a row into `reschedule_history` (`appointment_id`, `old_date`, `old_time`, `new_date`, `new_time`, `fee`, `rescheduled_date = TODAY`).
+- Return `{ "appointment": ..., "fee": <int>, "history": [...] }`.
+- `GET /api/appointments/{id}/reschedules` returns `{ "appointmentId": <id>, "history": [...] }` (`404` if appointment not found).
+
+### 4. Frontend (4.2)
+- Add `Đổi lịch` button on `BOOKED` appointments (inline form for `newDate` and `newStartTime`).
+- Add `Lịch sử` button on appointments to view persisted reschedule history from MySQL.
+

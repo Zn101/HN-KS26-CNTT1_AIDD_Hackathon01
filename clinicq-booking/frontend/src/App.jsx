@@ -1,5 +1,13 @@
 import { useEffect, useState } from "react";
-import { checkInAppointment, createAppointment, fetchAppointments, fetchDoctors, fetchHealth } from "./api/appointmentsApi";
+import {
+  checkInAppointment,
+  createAppointment,
+  fetchAppointments,
+  fetchDoctors,
+  fetchHealth,
+  fetchRescheduleHistory,
+  rescheduleAppointment,
+} from "./api/appointmentsApi";
 
 const SLOT_TIMES = [
   "08:00", "08:30", "09:00", "09:30", "10:00", "10:30", "11:00", "11:30",
@@ -36,6 +44,9 @@ export default function App() {
   const [filters, setFilters] = useState({ status: "", specialty: "", patient: "" });
   const [checkInTargetId, setCheckInTargetId] = useState(null);
   const [arrivalTimeInput, setArrivalTimeInput] = useState("");
+  const [rescheduleTargetId, setRescheduleTargetId] = useState(null);
+  const [rescheduleForm, setRescheduleForm] = useState({ newDate: "", newStartTime: "08:00" });
+  const [historyView, setHistoryView] = useState(null);
   const [banner, setBanner] = useState(null);
 
   async function refreshList(nextFilters = filters) {
@@ -74,6 +85,7 @@ export default function App() {
   }
 
   function openCheckIn(appointment) {
+    setRescheduleTargetId(null);
     setCheckInTargetId(appointment.id);
     setArrivalTimeInput(appointment.startTime || "");
   }
@@ -85,6 +97,39 @@ export default function App() {
       setCheckInTargetId(null);
       setArrivalTimeInput("");
       await refreshList();
+    } catch (err) {
+      setBanner({ type: "err", text: err.message });
+    }
+  }
+
+  function openReschedule(appointment) {
+    setCheckInTargetId(null);
+    setRescheduleTargetId(appointment.id);
+    setRescheduleForm({
+      newDate: appointment.appointmentDate || "",
+      newStartTime: appointment.startTime || "08:00",
+    });
+  }
+
+  async function handleReschedule(id) {
+    try {
+      const data = await rescheduleAppointment(id, rescheduleForm.newDate, rescheduleForm.newStartTime);
+      setBanner({
+        type: "ok",
+        text: `Đã đổi lịch #${data.appointment.id} sang ${data.appointment.appointmentDate} ${data.appointment.startTime} (phí lần này: ${money(data.fee)})`,
+      });
+      setRescheduleTargetId(null);
+      setHistoryView({ appointmentId: id, history: data.history || [] });
+      await refreshList();
+    } catch (err) {
+      setBanner({ type: "err", text: err.message });
+    }
+  }
+
+  async function handleViewHistory(id) {
+    try {
+      const data = await fetchRescheduleHistory(id);
+      setHistoryView({ appointmentId: id, history: data.history || [] });
     } catch (err) {
       setBanner({ type: "err", text: err.message });
     }
@@ -152,7 +197,7 @@ export default function App() {
         <table>
           <thead>
             <tr>
-              <th>ID</th><th>Bác sĩ</th><th>Chuyên khoa</th><th>Bệnh nhân</th><th>Ngày hẹn</th><th>Giờ</th><th>Giờ đến</th><th>Phí khám</th><th>Trạng thái</th><th>Thao tác</th>
+              <th>ID</th><th>Bác sĩ</th><th>Chuyên khoa</th><th>Bệnh nhân</th><th>Ngày hẹn</th><th>Giờ</th><th>Giờ đến</th><th>Phí khám</th><th>Đổi lịch</th><th>Trạng thái</th><th>Thao tác</th>
             </tr>
           </thead>
           <tbody>
@@ -166,30 +211,90 @@ export default function App() {
                 <td>{appointment.startTime}</td>
                 <td>{appointment.arrivalTime || "-"}</td>
                 <td>{money(appointment.consultationFee)}</td>
+                <td>{appointment.rescheduleCount > 0 ? `${appointment.rescheduleCount} lần (${money(appointment.rescheduleFee)})` : "0"}</td>
                 <td>{STATUS_LABELS[appointment.status] || appointment.status}</td>
                 <td>
-                  {appointment.status === "BOOKED" && (
-                    checkInTargetId === appointment.id ? (
-                      <span style={{ display: "inline-flex", gap: "4px", alignItems: "center" }}>
-                        <input
-                          style={{ width: "70px" }}
-                          placeholder="HH:mm"
-                          value={arrivalTimeInput}
-                          onChange={(e) => setArrivalTimeInput(e.target.value)}
-                        />
-                        <button type="button" onClick={() => handleCheckIn(appointment.id)}>Xác nhận</button>
-                        <button type="button" onClick={() => setCheckInTargetId(null)}>Huỷ</button>
-                      </span>
-                    ) : (
-                      <button type="button" onClick={() => openCheckIn(appointment)}>Check-in</button>
-                    )
-                  )}
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: "4px", alignItems: "center" }}>
+                    {appointment.status === "BOOKED" && (
+                      checkInTargetId === appointment.id ? (
+                        <span style={{ display: "inline-flex", gap: "4px", alignItems: "center" }}>
+                          <input
+                            style={{ width: "70px" }}
+                            placeholder="HH:mm"
+                            value={arrivalTimeInput}
+                            onChange={(e) => setArrivalTimeInput(e.target.value)}
+                          />
+                          <button type="button" onClick={() => handleCheckIn(appointment.id)}>Xác nhận</button>
+                          <button type="button" onClick={() => setCheckInTargetId(null)}>Huỷ</button>
+                        </span>
+                      ) : (
+                        <button type="button" onClick={() => openCheckIn(appointment)}>Check-in</button>
+                      )
+                    )}
+                    {appointment.status === "BOOKED" && (
+                      rescheduleTargetId === appointment.id ? (
+                        <span style={{ display: "inline-flex", gap: "4px", alignItems: "center" }}>
+                          <input
+                            type="date"
+                            value={rescheduleForm.newDate}
+                            onChange={(e) => setRescheduleForm({ ...rescheduleForm, newDate: e.target.value })}
+                          />
+                          <select
+                            value={rescheduleForm.newStartTime}
+                            onChange={(e) => setRescheduleForm({ ...rescheduleForm, newStartTime: e.target.value })}
+                          >
+                            {SLOT_TIMES.map((time) => (
+                              <option key={time} value={time}>{time}</option>
+                            ))}
+                          </select>
+                          <button type="button" onClick={() => handleReschedule(appointment.id)}>Lưu</button>
+                          <button type="button" onClick={() => setRescheduleTargetId(null)}>Huỷ</button>
+                        </span>
+                      ) : (
+                        <button type="button" onClick={() => openReschedule(appointment)}>Đổi lịch</button>
+                      )
+                    )}
+                    <button type="button" onClick={() => handleViewHistory(appointment.id)}>Lịch sử</button>
+                  </div>
                 </td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
+
+      {historyView && (
+        <div className="card">
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+            <h3>Lịch sử đổi lịch #{historyView.appointmentId}</h3>
+            <button type="button" onClick={() => setHistoryView(null)}>Đóng</button>
+          </div>
+          {historyView.history.length === 0 ? (
+            <p>Chưa có lịch sử đổi lịch trong bảng reschedule_history.</p>
+          ) : (
+            <table>
+              <thead>
+                <tr>
+                  <th>ID</th><th>Ngày cũ</th><th>Giờ cũ</th><th>Ngày mới</th><th>Giờ mới</th><th>Phí đổi</th><th>Ngày thực hiện</th>
+                </tr>
+              </thead>
+              <tbody>
+                {historyView.history.map((item) => (
+                  <tr key={item.id}>
+                    <td>{item.id}</td>
+                    <td>{item.oldDate}</td>
+                    <td>{item.oldTime}</td>
+                    <td>{item.newDate}</td>
+                    <td>{item.newTime}</td>
+                    <td>{money(item.fee)}</td>
+                    <td>{item.rescheduledDate}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      )}
     </div>
   );
 }
