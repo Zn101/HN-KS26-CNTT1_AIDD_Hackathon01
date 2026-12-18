@@ -1,7 +1,9 @@
 package com.clinicq.service;
 
 import com.clinicq.dto.CheckInRequest;
+import com.clinicq.dto.CompleteAppointmentRequest;
 import com.clinicq.dto.CreateAppointmentRequest;
+import com.clinicq.dto.DoctorReportItem;
 import com.clinicq.dto.RescheduleRequest;
 import com.clinicq.exception.ApiException;
 import com.clinicq.model.Appointment;
@@ -228,6 +230,98 @@ public class AppointmentService {
       throw new ApiException(HttpStatus.NOT_FOUND, "Appointment not found");
     }
     return rescheduleHistoryRepository.findByAppointmentIdOrderByIdAsc(id);
+  }
+
+  private int parseServiceFee(Object rawFee) {
+    if (rawFee == null) {
+      return 0;
+    }
+    if (rawFee instanceof Integer integerVal) {
+      if (integerVal < 0) {
+        throw new ApiException(HttpStatus.BAD_REQUEST, "serviceFee must be >= 0");
+      }
+      return integerVal;
+    }
+    if (rawFee instanceof Long longVal) {
+      if (longVal < 0 || longVal > Integer.MAX_VALUE) {
+        throw new ApiException(HttpStatus.BAD_REQUEST, "serviceFee must be a valid non-negative integer");
+      }
+      return longVal.intValue();
+    }
+    throw new ApiException(HttpStatus.BAD_REQUEST, "serviceFee must be a non-negative integer");
+  }
+
+  public Appointment completeAppointment(Long id, CompleteAppointmentRequest request) {
+    int serviceFee = parseServiceFee(request == null ? null : request.getServiceFee());
+    String rawCode = request == null ? null : request.getDiscountCode();
+    String appliedCode = null;
+    if (rawCode != null && !rawCode.isEmpty()) {
+      if (!"HEALTH10".equals(rawCode)) {
+        throw new ApiException(HttpStatus.BAD_REQUEST, "Invalid discountCode");
+      }
+      appliedCode = "HEALTH10";
+    }
+
+    Appointment appointment = appointmentRepository.findById(id)
+        .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "Appointment not found"));
+
+    if (appointment.getStatus() != AppointmentStatus.CHECKED_IN) {
+      throw new ApiException(HttpStatus.CONFLICT, "Only CHECKED_IN appointments can be completed");
+    }
+
+    int discountAmount = 0;
+    if (appliedCode != null) {
+      int rawDiscount = roundPercentToThousand(appointment.getConsultationFee() + serviceFee, 10);
+      discountAmount = Math.min(50_000, rawDiscount);
+    }
+    int totalAmount = appointment.getConsultationFee()
+        + appointment.getRescheduleFee()
+        + serviceFee
+        - discountAmount;
+
+    appointment.setServiceFee(serviceFee);
+    appointment.setDiscountCode(appliedCode);
+    appointment.setDiscountAmount(discountAmount);
+    appointment.setTotalAmount(totalAmount);
+    appointment.setStatus(AppointmentStatus.COMPLETED);
+    appointment.setCompletedDate(getToday());
+    return appointmentRepository.save(appointment);
+  }
+
+  public List<DoctorReportItem> getDoctorReport(String rawFrom, String rawTo) {
+    LocalDate from = parseStrictDate(rawFrom, "from");
+    LocalDate to = parseStrictDate(rawTo, "to");
+    if (from.isAfter(to)) {
+      throw new ApiException(HttpStatus.BAD_REQUEST, "from must be on or before to");
+    }
+
+    List<Doctor> doctors = doctorRepository.findAllByOrderByIdAsc();
+    List<Appointment> inRange = appointmentRepository.findAllByOrderByIdAsc().stream()
+        .filter(a -> !a.getAppointmentDate().isBefore(from) && !a.getAppointmentDate().isAfter(to))
+        .toList();
+
+    return doctors.stream().map(doctor -> {
+      List<Appointment> docAppointments = inRange.stream()
+          .filter(a -> a.getDoctor() != null && a.getDoctor().getId().equals(doctor.getId()))
+          .toList();
+      long completedCount = docAppointments.stream()
+          .filter(a -> a.getStatus() == AppointmentStatus.COMPLETED)
+          .count();
+      long cancelledCount = docAppointments.stream()
+          .filter(a -> a.getStatus() == AppointmentStatus.CANCELLED)
+          .count();
+      long revenue = docAppointments.stream()
+          .filter(a -> a.getStatus() == AppointmentStatus.COMPLETED)
+          .mapToLong(Appointment::getTotalAmount)
+          .sum();
+      return new DoctorReportItem(
+          doctor.getId(),
+          doctor.getName(),
+          doctor.getSpecialty(),
+          completedCount,
+          cancelledCount,
+          revenue);
+    }).toList();
   }
 
   private boolean hasConflict(Long doctorId, LocalDate date, LocalTime startTime) {

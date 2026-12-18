@@ -1,8 +1,10 @@
 import { useEffect, useState } from "react";
 import {
   checkInAppointment,
+  completeAppointment,
   createAppointment,
   fetchAppointments,
+  fetchDoctorReport,
   fetchDoctors,
   fetchHealth,
   fetchRescheduleHistory,
@@ -46,6 +48,10 @@ export default function App() {
   const [arrivalTimeInput, setArrivalTimeInput] = useState("");
   const [rescheduleTargetId, setRescheduleTargetId] = useState(null);
   const [rescheduleForm, setRescheduleForm] = useState({ newDate: "", newStartTime: "08:00" });
+  const [completeTargetId, setCompleteTargetId] = useState(null);
+  const [completeForm, setCompleteForm] = useState({ serviceFee: "0", discountCode: "" });
+  const [reportRange, setReportRange] = useState({ from: "2026-12-01", to: "2026-12-31" });
+  const [reportDoctors, setReportDoctors] = useState([]);
   const [historyView, setHistoryView] = useState(null);
   const [banner, setBanner] = useState(null);
 
@@ -135,6 +141,39 @@ export default function App() {
     }
   }
 
+  function openComplete(appointment) {
+    setCheckInTargetId(null);
+    setRescheduleTargetId(null);
+    setCompleteTargetId(appointment.id);
+    setCompleteForm({ serviceFee: "0", discountCode: "" });
+  }
+
+  async function handleComplete(id) {
+    try {
+      const rawFee = completeForm.serviceFee;
+      const parsedFee = rawFee === "" ? 0 : (/^-?\d+$/.test(rawFee) ? Number(rawFee) : rawFee);
+      const data = await completeAppointment(id, parsedFee, completeForm.discountCode);
+      setBanner({
+        type: "ok",
+        text: `Đã hoàn tất lịch #${data.appointment.id} · Tổng thu: ${money(data.appointment.totalAmount)}`,
+      });
+      setCompleteTargetId(null);
+      await refreshList();
+    } catch (err) {
+      setBanner({ type: "err", text: err.message });
+    }
+  }
+
+  async function handleLoadReport(event) {
+    event.preventDefault();
+    try {
+      const data = await fetchDoctorReport(reportRange.from, reportRange.to);
+      setReportDoctors(data.doctors || []);
+    } catch (err) {
+      setBanner({ type: "err", text: err.message });
+    }
+  }
+
   return (
     <div>
       <h1>ClinicQ</h1>
@@ -197,7 +236,7 @@ export default function App() {
         <table>
           <thead>
             <tr>
-              <th>ID</th><th>Bác sĩ</th><th>Chuyên khoa</th><th>Bệnh nhân</th><th>Ngày hẹn</th><th>Giờ</th><th>Giờ đến</th><th>Phí khám</th><th>Đổi lịch</th><th>Trạng thái</th><th>Thao tác</th>
+              <th>ID</th><th>Bác sĩ</th><th>Chuyên khoa</th><th>Bệnh nhân</th><th>Ngày hẹn</th><th>Giờ</th><th>Giờ đến</th><th>Phí khám</th><th>Đổi lịch</th><th>Tổng thu</th><th>Trạng thái</th><th>Thao tác</th>
             </tr>
           </thead>
           <tbody>
@@ -212,6 +251,7 @@ export default function App() {
                 <td>{appointment.arrivalTime || "-"}</td>
                 <td>{money(appointment.consultationFee)}</td>
                 <td>{appointment.rescheduleCount > 0 ? `${appointment.rescheduleCount} lần (${money(appointment.rescheduleFee)})` : "0"}</td>
+                <td>{appointment.status === "COMPLETED" ? money(appointment.totalAmount) : "-"}</td>
                 <td>{STATUS_LABELS[appointment.status] || appointment.status}</td>
                 <td>
                   <div style={{ display: "flex", flexWrap: "wrap", gap: "4px", alignItems: "center" }}>
@@ -254,6 +294,28 @@ export default function App() {
                         <button type="button" onClick={() => openReschedule(appointment)}>Đổi lịch</button>
                       )
                     )}
+                    {appointment.status === "CHECKED_IN" && (
+                      completeTargetId === appointment.id ? (
+                        <span style={{ display: "inline-flex", gap: "4px", alignItems: "center" }}>
+                          <input
+                            style={{ width: "80px" }}
+                            placeholder="Phí DV"
+                            value={completeForm.serviceFee}
+                            onChange={(e) => setCompleteForm({ ...completeForm, serviceFee: e.target.value })}
+                          />
+                          <input
+                            style={{ width: "90px" }}
+                            placeholder="Mã giảm giá"
+                            value={completeForm.discountCode}
+                            onChange={(e) => setCompleteForm({ ...completeForm, discountCode: e.target.value })}
+                          />
+                          <button type="button" onClick={() => handleComplete(appointment.id)}>Xác nhận</button>
+                          <button type="button" onClick={() => setCompleteTargetId(null)}>Huỷ</button>
+                        </span>
+                      ) : (
+                        <button type="button" onClick={() => openComplete(appointment)}>Hoàn tất</button>
+                      )
+                    )}
                     <button type="button" onClick={() => handleViewHistory(appointment.id)}>Lịch sử</button>
                   </div>
                 </td>
@@ -261,6 +323,42 @@ export default function App() {
             ))}
           </tbody>
         </table>
+      </div>
+
+      <div className="card">
+        <h3>Báo cáo theo bác sĩ</h3>
+        <form className="filter-row" onSubmit={handleLoadReport}>
+          <label>
+            Từ ngày{" "}
+            <input type="date" value={reportRange.from} onChange={(e) => setReportRange({ ...reportRange, from: e.target.value })} />
+          </label>
+          <label>
+            Đến ngày{" "}
+            <input type="date" value={reportRange.to} onChange={(e) => setReportRange({ ...reportRange, to: e.target.value })} />
+          </label>
+          <button type="submit">Xem báo cáo</button>
+        </form>
+        {reportDoctors.length > 0 && (
+          <table>
+            <thead>
+              <tr>
+                <th>ID</th><th>Bác sĩ</th><th>Chuyên khoa</th><th>Số lượt khám xong</th><th>Số lịch bị huỷ</th><th>Doanh thu</th>
+              </tr>
+            </thead>
+            <tbody>
+              {reportDoctors.map((doc) => (
+                <tr key={doc.doctorId}>
+                  <td>{doc.doctorId}</td>
+                  <td>{doc.doctorName}</td>
+                  <td>{doc.specialty}</td>
+                  <td>{doc.completedCount}</td>
+                  <td>{doc.cancelledCount}</td>
+                  <td>{money(doc.revenue)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
       </div>
 
       {historyView && (
